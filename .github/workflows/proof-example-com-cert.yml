@@ -139,6 +139,10 @@ jobs:
             present=present \
             long-from-today=proof-branch/proof/candidates/long-from-today \
             backdated-openssl=proof-branch/proof/candidates/backdated \
+            today-824-days=proof-branch/proof/candidates/today-824-days \
+            today-826-days=proof-branch/proof/candidates/today-826-days \
+            from-2019-06-30-to-2100=proof-branch/proof/candidates/from-2019-06-30-to-2100 \
+            from-2019-07-02-to-2100=proof-branch/proof/candidates/from-2019-07-02-to-2100 \
             fix-again=fix
           echo; cat out/results.txt
           echo; /usr/bin/grep -h -i -E "error|trust|certificate" out/long-from-today-run1.log | cut -c1-600 | head -n 20 || true
