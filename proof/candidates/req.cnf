@@ -1,0 +1,14 @@
+[req]
+distinguished_name = dn
+prompt = no
+x509_extensions = ext
+
+[dn]
+O = Self Signed
+CN = localhost
+
+[ext]
+subjectAltName = DNS:example.com
+extendedKeyUsage = serverAuth
+subjectKeyIdentifier = none
+authorityKeyIdentifier = none

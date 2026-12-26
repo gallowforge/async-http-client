@@ -1,0 +1,146 @@
+name: proof example.com test certificate
+
+on:
+  push:
+    branches: [proof-example-com-cert-expiry]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: linux, ${{ matrix.files }} files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - files: present
+            ref: 006d99e456157a42332d90418e5f200c317e148e
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: proof-branch
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.ref }}
+          path: src
+          persist-credentials: false
+      - name: Build the tests with the real clock
+        run: |
+          mkdir w && mv src w/src && cp -r proof-branch/proof w/proof
+          (cd w/src && git rev-parse HEAD && sha256sum Tests/AsyncHTTPClientTests/Resources/example.com.*)
+          openssl x509 -in w/src/Tests/AsyncHTTPClientTests/Resources/example.com.cert.pem -noout -subject -issuer -dates -ext subjectAltName,extendedKeyUsage
+          docker run -d --name sw -v "$PWD/w:/w" -w /w/src swift:6.2-noble sleep infinity
+          docker exec sw swift --version
+          docker exec sw git config --global --add safe.directory '*'
+          docker exec sw sh -c 'apt-get update -qq >/dev/null && apt-get install -y -qq libfaketime >/dev/null' || echo "libfaketime not installed"
+          docker exec sw swiftc /w/proof/probe/probe.swift -o /w/probe-bin
+          docker exec sw /w/probe-bin
+          docker exec -w /w/src sw swift build --build-tests 2>&1 | tail -n 15
+      - name: Run the test class at four clocks, twice each (runner clock moved and put back)
+        run: |
+          bash w/proof/run-cells.sh "${{ matrix.files }}" out
+          echo; date -u; cat out/results.txt
+      - name: libfaketime, for information
+        continue-on-error: true
+        run: |
+          LIB=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1
+          {
+            echo "probe without preload:"; docker exec sw /w/probe-bin
+            echo "probe with libfaketime at 2027-04-03 12:00:00:"
+            docker exec -e LD_PRELOAD=$LIB -e FAKETIME='@2027-04-03 12:00:00' -e DONT_FAKE_MONOTONIC=1 sw /w/probe-bin
+            echo "testDnsOverride with libfaketime at 2027-04-03 12:00:00:"
+            docker exec -e LD_PRELOAD=$LIB -e FAKETIME='@2027-04-03 12:00:00' -e DONT_FAKE_MONOTONIC=1 -w /w/src sw \
+              swift test --skip-build --filter 'AsyncHTTPClientTests.AsyncAwaitEndToEndTests/testDnsOverride'
+            echo "exit code: $?"
+          } > out/libfaketime-${{ matrix.files }}.log 2>&1
+          /usr/bin/grep -E "^probe|^Swift program|^testDnsOverride with|Test Case .*(passed|failed)|exit code|error" out/libfaketime-${{ matrix.files }}.log | cut -c1-400
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-${{ matrix.files }}
+          path: out
+      - name: Verdict (fails when any cell had a failing test)
+        run: |
+          cat out/results.txt
+          test "$(wc -l < out/results.txt)" -eq 8
+          ! /usr/bin/grep -v ' failed=0 exit=0 ' out/results.txt
+
+  generate:
+    name: make the pair with the code from the test comment (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: swift:6.2-noble
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run the generator
+        run: |
+          cd proof/gen
+          swift run gen
+          mkdir -p ../../gen-out && cp example.com.cert.pem example.com.private-key.pem Package.resolved ../../gen-out/
+          apt-get update -qq >/dev/null && apt-get install -y -qq openssl >/dev/null
+          openssl x509 -in example.com.cert.pem -noout -text
+          head -n 1 example.com.private-key.pem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: generated-linux
+          path: gen-out
+
+  macos:
+    name: macOS, testDnsOverride with several pairs
+    runs-on: macos-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: proof-branch
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: 006d99e456157a42332d90418e5f200c317e148e
+          path: src
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | /usr/bin/grep -v -i beta | sort -V | tail -n 1)"
+          xcodebuild -version
+          swift --version
+      - name: Make the pair with the code from the test comment (CryptoKit)
+        continue-on-error: true
+        run: |
+          cd proof-branch/proof/gen
+          swift run gen
+          mkdir -p ../../../gen-out && cp example.com.cert.pem example.com.private-key.pem Package.resolved ../../../gen-out/
+          openssl x509 -in example.com.cert.pem -noout -text
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: generated-macos
+          path: gen-out
+          if-no-files-found: warn
+      - name: Build the tests
+        run: |
+          mkdir present && cp src/Tests/AsyncHTTPClientTests/Resources/example.com.* present/
+          cd src && swift build --build-tests 2>&1 | tail -n 15
+      - name: testDnsOverride with each pair, real clock, twice
+        run: |
+          bash proof-branch/proof/macos-variants.sh out \
+            present=present \
+            long-from-today=proof-branch/proof/candidates/long-from-today \
+            backdated=proof-branch/proof/candidates/backdated \
+            generated=gen-out \
+            present-again=present
+          echo; cat out/results.txt
+          echo; /usr/bin/grep -h -i -E "error|trust|certificate" out/long-from-today-run1.log | cut -c1-600 | head -n 20 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos
+          path: out
