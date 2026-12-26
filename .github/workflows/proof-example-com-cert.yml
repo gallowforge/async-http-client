@@ -18,6 +18,8 @@ jobs:
         include:
           - files: present
             ref: 006d99e456157a42332d90418e5f200c317e148e
+          - files: fix
+            ref: 4376ca2cc1b31427217946239318de422f48b021
     steps:
       - uses: actions/checkout@v6
         with:
@@ -69,27 +71,32 @@ jobs:
           test "$(wc -l < out/results.txt)" -eq 8
           ! /usr/bin/grep -v ' failed=0 exit=0 ' out/results.txt
 
-  generate:
-    name: make the pair with the code from the test comment (Linux)
+  checks:
+    name: license header, language and format checks on the fix commit
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    container: swift:6.2-noble
+    timeout-minutes: 20
+    container: swift:6.3-noble
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: 4376ca2cc1b31427217946239318de422f48b021
           persist-credentials: false
-      - name: Run the generator
-        run: |
-          cd proof/gen
-          swift run gen
-          mkdir -p ../../gen-out && cp example.com.cert.pem example.com.private-key.pem Package.resolved ../../gen-out/
-          apt-get update -qq >/dev/null && apt-get install -y -qq openssl >/dev/null
-          openssl x509 -in example.com.cert.pem -noout -text
-          head -n 1 example.com.private-key.pem
-      - uses: actions/upload-artifact@v4
+      - uses: actions/checkout@v6
         with:
-          name: generated-linux
-          path: gen-out
+          repository: swiftlang/github-workflows
+          path: github-workflows
+          persist-credentials: false
+      - run: git config --global --add safe.directory "${GITHUB_WORKSPACE}" && git log -1 --format='%H %s'
+      - name: License header check
+        env:
+          PROJECT_NAME: AsyncHTTPClient
+        run: github-workflows/.github/workflows/scripts/check-license-header.sh
+      - name: Unacceptable language check
+        env:
+          UNACCEPTABLE_WORD_LIST: "blacklist whitelist slave master sane sanity insane insanity kill killed killing hang hung hanged hanging"
+        run: github-workflows/.github/workflows/scripts/check-unacceptable-language.sh
+      - name: Format check
+        run: github-workflows/.github/workflows/scripts/check-swift-format.sh
 
   macos:
     name: macOS, testDnsOverride with several pairs
@@ -102,8 +109,13 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v6
         with:
-          ref: 006d99e456157a42332d90418e5f200c317e148e
+          ref: 4376ca2cc1b31427217946239318de422f48b021
           path: src
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: 006d99e456157a42332d90418e5f200c317e148e
+          path: present-src
           persist-credentials: false
       - name: Toolchain
         run: |
@@ -112,35 +124,44 @@ jobs:
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | /usr/bin/grep -v -i beta | sort -V | tail -n 1)"
           xcodebuild -version
           swift --version
-      - name: Make the pair with the code from the test comment (CryptoKit)
-        continue-on-error: true
+      - name: Build the tests (fix commit)
         run: |
-          cd proof-branch/proof/gen
-          swift run gen
-          mkdir -p ../../../gen-out && cp example.com.cert.pem example.com.private-key.pem Package.resolved ../../../gen-out/
-          openssl x509 -in example.com.cert.pem -noout -text
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: generated-macos
-          path: gen-out
-          if-no-files-found: warn
-      - name: Build the tests
-        run: |
-          mkdir present && cp src/Tests/AsyncHTTPClientTests/Resources/example.com.* present/
+          mkdir present fix
+          cp present-src/Tests/AsyncHTTPClientTests/Resources/example.com.* present/
+          cp src/Tests/AsyncHTTPClientTests/Resources/example.com.* fix/
+          (cd src && git rev-parse HEAD)
+          shasum -a 256 present/* fix/*
           cd src && swift build --build-tests 2>&1 | tail -n 15
       - name: testDnsOverride with each pair, real clock, twice
         run: |
           bash proof-branch/proof/macos-variants.sh out \
+            fix=fix \
             present=present \
             long-from-today=proof-branch/proof/candidates/long-from-today \
-            backdated=proof-branch/proof/candidates/backdated \
-            generated=gen-out \
-            present-again=present
+            backdated-openssl=proof-branch/proof/candidates/backdated \
+            fix-again=fix
           echo; cat out/results.txt
           echo; /usr/bin/grep -h -i -E "error|trust|certificate" out/long-from-today-run1.log | cut -c1-600 | head -n 20 || true
+      - name: The whole test class with the fix commit, real clock
+        run: |
+          cd src && swift test --skip-build --filter 'AsyncHTTPClientTests.AsyncAwaitEndToEndTests' > ../out/fix-class.log 2>&1; rc=$?
+          tail -n 6 ../out/fix-class.log
+          /usr/bin/grep -E "' failed" ../out/fix-class.log || true
+          echo "exit code: $rc" | tee -a ../out/fix-class.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: macos
           path: out
+      - name: testDnsOverride with the clock moved (put back in the same step)
+        timeout-minutes: 8
+        continue-on-error: true
+        run: |
+          bash proof-branch/proof/macos-clock.sh out-clock fix present
+          cat out-clock/clock-results.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-clock
+          path: out-clock
+          if-no-files-found: warn
