@@ -638,6 +638,11 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
     func testDnsOverride() {
         XCTAsyncTest(timeout: 5) {
             // key + cert was created with the following code (depends on swift-certificates)
+            //
+            // The certificate is valid until the year 2100, so that it does not have to be regenerated
+            // every year. `notValidBefore` is deliberately a date before 1 July 2019: Apple platforms
+            // reject a server certificate issued after that date if it is valid for more than 825 days
+            // (https://support.apple.com/en-us/103769).
             // ```
             // import X509
             // import CryptoKit
@@ -652,8 +657,8 @@ final class AsyncAwaitEndToEndTests: XCTestCase {
             //     version: .v3,
             //     serialNumber: .init(),
             //     publicKey: .init(privateKey.publicKey),
-            //     notValidBefore: Date(),
-            //     notValidAfter: Date().advanced(by: 365 * 24 * 3600),
+            //     notValidBefore: Date(timeIntervalSince1970: 1_546_300_800),  // 2019-01-01T00:00:00Z
+            //     notValidAfter: Date(timeIntervalSince1970: 4_102_444_800),  // 2100-01-01T00:00:00Z
             //     issuer: name,
             //     subject: name,
             //     signatureAlgorithm: .ecdsaWithSHA384,
